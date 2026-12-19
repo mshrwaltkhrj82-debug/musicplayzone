@@ -43,7 +43,6 @@ async def handle_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid): return await query.answer("⛔ هذا الزر مخصص للمدراء فقط.", show_alert=True)
         return await handle_admin_callbacks(query, context)
 
-    # فحص وضع الصيانة عند الضغط على أي زر
     maintenance = get_setting("maintenance", "0")
     if maintenance == "1" and not is_admin(uid):
         await query.answer(_t("msg_maintenance", lang), show_alert=True)
@@ -221,7 +220,7 @@ async def start_download_from_callback(query, context: ContextTypes.DEFAULT_TYPE
             dl_mode = "audio" if mode == "raw_audio" else ("video" if mode == "raw_video" else mode)
             info_dict = await loop.run_in_executor(EXECUTOR, lambda: execute_download(url, dl_mode, job_dir, progress_data, resolution))
             
-            files = [p for p in job_dir.iterdir() if p.is_file() and p.suffix not in [".part", ".tmp", ".ytdl"]]
+            files = [p for p in job_dir.iterdir() if p.is_file() and p.name != "playzone_thumb.jpg" and p.suffix not in [".part", ".tmp", ".ytdl"]]
             if not files: raise RuntimeError("لم يتم العثور على الملف النهائي")
             
             raw_downloaded_file = max(files, key=lambda p: p.stat().st_mtime)
