@@ -15,28 +15,23 @@ logger = logging.getLogger("PlayZoneEnterpriseBot")
 
 def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = None, mode: str = "video", resolution: str = "720"):
     opts = {
-        "quiet": True, "no_warnings": True, "noplaylist": True, "playlist_items": "1",
+        "quiet": False, "no_warnings": False, "noplaylist": True, "playlist_items": "1",
         "retries": 15, "fragment_retries": 15, "socket_timeout": 45, "cachedir": False,
         "concurrent_fragment_downloads": 10, "no_check_certificate": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
-            }
-        },
+        "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
         "http_headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9",
         }
     }
-    
+
     if mode == "audio":
         opts["format"] = "bestaudio/best"
     else:
         from core.config import LOCAL_API_URL
         max_fs = "50M" if not LOCAL_API_URL else "2000M"
-        
-        # الاعتماد كلياً على ترميز H.264 (avc1) المدعوم من تيليجرام وآيفون لتجنب مشكلة تشغيل الصوت دون الصورة
+
         if resolution == "best":
             opts["format"] = (
                 f"bestvideo[vcodec^=avc1][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
@@ -49,14 +44,19 @@ def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = No
                 f"best[ext=mp4][height<={resolution}][filesize<?{max_fs}]/"
                 f"best"
             )
-            
+
         opts["merge_output_format"] = "mp4"
         opts["postprocessor_args"] = {"ffmpeg": ["-c:a", "aac", "-b:a", "320k"]}
 
     from core.config import COOKIES_FILE
     from utils.helpers import cookie_file_is_usable
     if cookie_file_is_usable(COOKIES_FILE):
-        opts["cookiefile"] = str(COOKIES_FILE)
+        if job_dir:
+            temp_cookie = job_dir / "cookies.txt"
+            shutil.copy2(COOKIES_FILE, temp_cookie)
+            opts["cookiefile"] = str(temp_cookie)
+        else:
+            opts["cookiefile"] = str(COOKIES_FILE)
     if job_dir: opts["outtmpl"] = str(job_dir / "playzone_stream.%(ext)s")
     if progress_data is not None: opts["progress_hooks"] = [download_hook(progress_data)]
     return opts
@@ -65,23 +65,18 @@ def extract_metadata(url: str):
     opts = get_ydl_options(mode="video")
     opts["skip_download"] = True
     opts["extract_flat"] = False
-    opts.pop("format", None) 
-    
+    opts.pop("format", None)
+
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=False)
 
 def search_youtube(query: str, limit: int = 30):
     opts = {
-        "quiet": True, 
-        "extract_flat": True, 
-        "no_warnings": True, 
+        "quiet": True,
+        "extract_flat": True,
+        "no_warnings": True,
         "ignoreerrors": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
-            }
-        }
+        "js_runtimes": {"node": {}},
     }
     if cookie_file_is_usable(COOKIES_FILE):
         opts["cookiefile"] = str(COOKIES_FILE)
@@ -152,15 +147,10 @@ async def youtube_health_monitor(app: Application):
                 await alert_admins_live(app.bot, "⚠️ <b>تنبيه من السيرفر:</b>\nملف `cookies.txt` غير صالح أو انتهت صلاحيته. يرجى تجديده عبر الأمر /setcookie لمنع توقف التحميل.")
                 continue
             opts = {
-                "quiet": True, 
-                "extract_flat": True, 
+                "quiet": True,
+                "extract_flat": True,
                 "cookiefile": str(COOKIES_FILE),
-                "extractor_args": {
-                    "youtube": {
-                        "player_client": ["android", "ios", "tv"],
-                        "player_skip": ["web", "mweb"]
-                    }
-                }
+                "js_runtimes": {"node": {}},
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.extract_info("https://www.youtube.com/watch?v=BaW_jenozKc", download=False)
