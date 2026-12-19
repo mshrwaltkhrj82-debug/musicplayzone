@@ -117,9 +117,36 @@ def trim_old_pending_requests(context: ContextTypes.DEFAULT_TYPE, max_items: int
         items = sorted(pending.items(), key=lambda kv: kv[1].get("created_at", 0), reverse=True)
         context.user_data["pending_requests"] = dict(items[:max_items])
 
+def sanitize_cookies_file(path: Path) -> bool:
+    try:
+        if not path.exists() or path.stat().st_size <= 0:
+            return False
+        raw = path.read_text(encoding="utf-8-sig", errors="ignore")
+        cleaned = ["# Netscape HTTP Cookie File"]
+        has_valid = False
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s or "\ufffc" in line:
+                continue
+            if s.startswith("#"):
+                if "Netscape HTTP Cookie File" not in s:
+                    cleaned.append(s)
+                continue
+            if len(line.split("\t")) >= 7:
+                cleaned.append(line)
+                has_valid = True
+        if not has_valid:
+            return False
+        fixed = "\n".join(cleaned) + "\n"
+        if raw != fixed:
+            path.write_text(fixed, encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
 def cookie_file_is_usable(path: Path) -> bool:
     try:
-        if not path.exists() or path.stat().st_size <= 0: return False
+        if not sanitize_cookies_file(path): return False
         now = int(time.time())
         has_valid_cookie = False
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
