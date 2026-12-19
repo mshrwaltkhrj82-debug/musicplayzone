@@ -24,7 +24,6 @@ try:
 except ImportError:
     def stat_inc_sync(key: str, value: int = 1): pass
 
-# --- التكوين السحابي والإعدادات العامة ---
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 BOT_USERNAME = os.getenv("BOT_USERNAME", "MusicPlayZoneBot")
 ADSTERRA_LINK = os.getenv(
@@ -50,7 +49,6 @@ app.add_middleware(
 
 app.mount("/files", StaticFiles(directory=WEB_DIR), name="files")
 
-# --- إدارة قاعدة البيانات المحلية (SQLite - WAL Mode) ---
 @contextmanager
 def get_db():
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
@@ -108,7 +106,6 @@ def cleanup_cron():
 
 threading.Thread(target=cleanup_cron, daemon=True).start()
 
-# --- خيارات yt-dlp الأساسية والمحصنة ---
 def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
     opts = {
         "quiet": True,
@@ -121,10 +118,10 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
         "cachedir": False,
         "concurrent_fragment_downloads": 5,
         "no_check_certificate": True,
+        "updatetime": False,
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
+                "player_client": ["tv", "web", "android", "ios"]
             }
         },
         "http_headers": {
@@ -133,15 +130,18 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
         }
     }
     cookie_path = Path("cookies.txt")
-    if cookie_path.exists() and cookie_path.stat().st_size > 0:
-        opts["cookiefile"] = str(cookie_path)
+    try:
+        from utils.helpers import cookie_file_is_usable
+        if cookie_file_is_usable(cookie_path):
+            opts["cookiefile"] = str(cookie_path)
+    except Exception:
+        if cookie_path.exists() and cookie_path.stat().st_size > 0:
+            opts["cookiefile"] = str(cookie_path)
     if outtmpl_path:
         opts["outtmpl"] = str(outtmpl_path)
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
     return opts
-
-# --- المسارات والـ API Endpoints ---
 
 @app.get("/")
 def home():
@@ -357,7 +357,6 @@ async def api_search(request: Request):
                     else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
                 )
                 
-                # آلية الفحص الشامل لاسم الناشر في البحث
                 uploader = entry.get("uploader") or entry.get("creator") or entry.get("channel") or entry.get("uploader_id") or "غير معروف"
                 
                 valid_videos.append({
@@ -381,12 +380,10 @@ async def get_preview(request: Request):
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
             
-            # تحسين سحب صورة المعاينة للمنصات الأخرى
             thumb = info.get("thumbnail")
             if not thumb and info.get("thumbnails"):
                 thumb = info.get("thumbnails")[-1].get("url")
                 
-            # آلية الفحص الشامل لاسم الناشر في المعاينة
             uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
             return {
@@ -513,7 +510,6 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
                 ext = 'mp3' if mode == 'audio' else 'mp4'
                 filename = f"{job_id}.{ext}"
 
-            # آلية الفحص الشامل لاسم الناشر في المعالجة النهائية
             uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
             payload = {
@@ -640,7 +636,6 @@ async def send_to_telegram(request: Request):
             if temp_file_created: file_path.unlink(missing_ok=True)
             return {"success": False, "error": "حجم الملف يتجاوز 50 ميجابايت."}
 
-        # استخراج الوقت الفعلي الدقيق باستخدام ffprobe وتجاهل الأخطاء
         final_duration = 0
         try:
             cmd_dur = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(file_path)]
@@ -680,7 +675,6 @@ async def send_to_telegram(request: Request):
             'reply_markup': json.dumps(reply_markup)
         }
         
-        # إرسال البيانات بشكل صحيح (عدم إرسال duration إذا كان صفر)
         if is_audio:
             data_payload.update({'title': title, 'performer': performer})
             if final_duration > 0:
@@ -698,7 +692,6 @@ async def send_to_telegram(request: Request):
             except Exception:
                 pass
 
-        # تنظيف العنوان ليكون اسم الملف
         safe_title = re.sub(r'[\\/*?:"<>|]', "", title).strip()
         if not safe_title:
             safe_title = "PlayZone_Media"
