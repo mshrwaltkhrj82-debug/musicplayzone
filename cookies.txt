@@ -1,9 +1,6 @@
 # Netscape HTTP Cookie File
 # https://curl.haxx.se/rfc/cookie_spec.html
 # This is a generated file! Do not edit.
-Netscape HTTP Cookie File
-https://curl.haxx.se/rfc/cookie_spec.html
-This is a generated file! Do not edit.
 .youtube.com	TRUE	/	FALSE	1832079745	APISID	SNCH_LSwgre-3KBR/AkGN-NTuPgXQgFE8O
 .youtube.com	TRUE	/	FALSE	1832079745	HSID	AeubVcE6DnWZmSt2A
 .youtube.com	TRUE	/	TRUE	1832209260	LOGIN_INFO	AOBL9VMwRgIhAOAXSd3QPHUXtXYgQ57R1wOrbsHx_pzEY3HzVT7xo1l6AiEAr4ADJKqjEQuJ2grTjbQqRiie_PIl8kEbBQOjHO9vV1Q:QUM4OGxNYVhLbWJEaXhNX01rR1UybzJ5czM4MVU2STZuNHZZSm1SVzVla1VsSE5MUkpIRDIyZDJFLWJ4dUZrWUlhVmJBWkN5S2hQaWRJWFZtbS0zcElBZEUwT0kwWG81RDg1WGhYMFl6aUQ3T3lteGJ6TFdVcTkzU2ZfeVpkc25RdW9HcUEyZHBvWFY2ZjNkVjdVRlNlbHd4dDlURDR5R2VB
@@ -109,7 +106,6 @@ accounts.snapchat.com	FALSE	/accounts/	TRUE	1797735369	xsrf_token	Yhrw2wJgQxbu9w
 .snapchat.com	TRUE	/	TRUE	1829184354	Performance	true
 .snapchat.com	TRUE	/	TRUE	1829184354	Preferences	true
 .snapchat.com	TRUE	/	FALSE	1832208337	_ga	GA1.1.1614145399.1797648314
-.snapchat.com	TRUE	/	FALSE	1832208348	_ga_DPDHJB4310	GS2.1.s1797648314￼g1￼j27￼h0
 .snapchat.com	TRUE	/	FALSE	1831776357	_scid	xAaYRzZQR7y2sIgjzylOKuUbVNHPz6MI
 .snapchat.com	TRUE	/	FALSE	1831776949	_scid_r	0IaYRzZQR7y2sIgjzylOKuUbVNHPz6MIihFbbA
 .snapchat.com	TRUE	/	FALSE	1831776360	_sctr	1%7C1797627600000
@@ -132,8 +128,6 @@ accounts.spotify.com	FALSE	/	TRUE	1832209887	__Host-device_id	AQDMt-R6cMGcrKJuOC
 .spotify.com	TRUE	/	FALSE	1829185933	OptanonConsent	isGpcEnabled=0&datestamp=Sat+Dec+19+2026+06%3A12%3A13+GMT%2B0300+(Arabian+Standard+Time)&version=202601.2.0&browserGpcFlag=0&isIABGlobal=false&hosts=&landingPath=NotLandingPage&groups=s00%3A1%2Cf00%3A1%2Cm00%3A1%2Ct00%3A1%2Ci00%3A1%2Cf02%3A1%2Cf11%3A1%2Cm02%3A1%2Ct02%3A1%2Cm03%3A1%2CID01%3A1&AwaitingReconsent=false
 .spotify.com	TRUE	/	FALSE	1805425926	_fbp	fb.1.1797649926924.84626580681085556
 .spotify.com	TRUE	/	FALSE	1832209934	_ga	GA1.1.1592478254.1797649864
-.spotify.com	TRUE	/	FALSE	1832209935	_ga_BMC5VGR8YS	GS2.2.s1797649865￼g1￼j60￼h0
-.spotify.com	TRUE	/	FALSE	1832209934	_ga_ZWG1NSHWD8	GS2.1.s1797649864￼g1￼j60l0h0
 .spotify.com	TRUE	/	FALSE	1805425927	_gcl_au	1.1.1638993639.1797649927
 .spotify.com	TRUE	/	FALSE	1797736333	_gid	GA1.2.1766597165.1797649864
 .spotify.com	TRUE	/	TRUE	1798859526	sp_dc	AQBBzdyt8bakPZ7xPXjfN_jUXqu96CYCowZ18OFLLFmEMIpxm9Q0Tn2A5plIr-KXqNHAd9OHQ28lR8fXf0DrRiHLWHDOns5rCsLLcLHC0Nw0TC3i4rcHXl2esJVD_ddGP1e0WucYIydl_WolRxksiclyMV_ghekBTLKlRos8g4iwtJ6Kekww87mo_GK81Gu3rQfwkKcFjEf53aVrtto
