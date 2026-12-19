@@ -27,7 +27,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     register_user_sync(update.effective_user)
     lang = context.user_data.get("lang", "ar")
 
-    # 1. فحص وضع الصيانة عند استخدام أمر /start
     maintenance = get_setting("maintenance", "0")
     if maintenance == "1" and not is_admin(uid):
         return await update.message.reply_text(_t("msg_maintenance", lang), parse_mode="HTML")
@@ -91,24 +90,23 @@ async def handle_incoming_text(update: Update, context: ContextTypes.DEFAULT_TYP
     uid = update.effective_user.id
     lang = context.user_data.get("lang", "ar")
     
-    # 1. تحديث ملف الكوكيز عند إرساله بواسطة الأدمن
     if getattr(update.message, "document", None) and is_admin(uid):
-        if update.message.document.file_name == "cookies.txt":
+        fname = (update.message.document.file_name or "").lower()
+        if fname.endswith(".txt") and "cookie" in fname:
             from core.config import COOKIES_FILE
+            from utils.helpers import sanitize_cookies_file
             new_file = await context.bot.get_file(update.message.document.file_id)
             await new_file.download_to_drive(COOKIES_FILE)
+            sanitize_cookies_file(COOKIES_FILE)
             return await update.message.reply_text("✅ تم استلام وتحديث ملف الكوكيز بنجاح.")
 
-    # 2. فحص قائمة المحظورين
     if uid in BANNED_USERS_CACHE: 
         return
 
-    # 3. فحص وضع الصيانة الشامل لأي رسالة قادمة من المستخدم
     maintenance = get_setting("maintenance", "0")
     if maintenance == "1" and not is_admin(uid):
         return await update.message.reply_text(_t("msg_maintenance", lang), parse_mode="HTML")
 
-    # 4. معالجة وضع الإذاعة للمدراء
     if getattr(update, "message", None):
         if is_admin(uid) and context.user_data.get("bc_active"):
             from handlers.admin import handle_broadcast_media
