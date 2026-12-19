@@ -16,7 +16,7 @@ DATA_DIR.mkdir(exist_ok=True)
 DB_FILE = DATA_DIR / "bot_database.db"
 DB_LOCK = threading.Lock()
 
-DEFAULT_MAX_SIZE = (2000 * 1024 * 1024) if LOCAL_API_URL else (49 * 1000 * 1000)
+DEFAULT_MAX_SIZE = (2000 * 1024 * 1024) if LOCAL_API_URL else (50 * 1024 * 1024)
 MAX_TELEGRAM_SIZE = int(os.getenv("MAX_TELEGRAM_SIZE", str(DEFAULT_MAX_SIZE)))
 COOKIES_FILE = Path(os.getenv("COOKIES_FILE", "cookies.txt"))
 

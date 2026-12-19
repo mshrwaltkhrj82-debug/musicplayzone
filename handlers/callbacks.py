@@ -106,8 +106,7 @@ async def handle_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(chat_id=uid, text=caption, reply_markup=keyboard, parse_mode="HTML", disable_web_page_preview=True)
                 
             stat_inc_sync("requests")
-        except Exception as e:
-            logger.error(f"Preview callback failed: {e}")
+        except Exception:
             await context.bot.send_message(chat_id=uid, text=_t("msg_link_error", lang))
         finally:
             context.user_data.pop("loading_preview", None)
@@ -222,7 +221,7 @@ async def start_download_from_callback(query, context: ContextTypes.DEFAULT_TYPE
             dl_mode = "audio" if mode == "raw_audio" else ("video" if mode == "raw_video" else mode)
             info_dict = await loop.run_in_executor(EXECUTOR, lambda: execute_download(url, dl_mode, job_dir, progress_data, resolution))
             
-            files = [p for p in job_dir.iterdir() if p.is_file() and p.name not in ("playzone_thumb.jpg", "cookies.txt") and p.suffix not in [".part", ".tmp", ".ytdl"]]
+            files = [p for p in job_dir.iterdir() if p.is_file() and p.suffix not in [".part", ".tmp", ".ytdl"]]
             if not files: raise RuntimeError("لم يتم العثور على الملف النهائي")
             
             raw_downloaded_file = max(files, key=lambda p: p.stat().st_mtime)
@@ -292,12 +291,7 @@ async def start_download_from_callback(query, context: ContextTypes.DEFAULT_TYPE
     except Exception as e:
         stat_inc_sync("failed")
         logger.error(f"Error during download: {e}")
-        err_l = str(e).lower()
-        if "max-filesize" in err_l or "larger than" in err_l:
-            msg = _t("msg_too_large", lang, size=f"> {format_size(MAX_TELEGRAM_SIZE, lang)}", limit=format_size(MAX_TELEGRAM_SIZE, lang))
-        else:
-            msg = _t("msg_dl_failed", lang)
-        try: await edit_message_smart(query.message, msg)
+        try: await edit_message_smart(query.message, _t("msg_dl_failed", lang))
         except Exception: pass
     finally:
         stop_event.set()

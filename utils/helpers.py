@@ -98,38 +98,11 @@ def make_progress_bar(percent: float) -> str:
     return "🟩" * filled + "⬜" * (10 - filled)
 
 def get_largest_estimated_size(info: dict) -> int:
-    formats = info.get("formats") or []
-    best_audio = 0
-    best_video_720 = 0
-    best_combined_720 = 0
-    fallback_sizes = []
-    for f in formats:
-        try:
-            sz = int(f.get("filesize") or f.get("filesize_approx") or 0)
-        except Exception:
-            sz = 0
-        if sz <= 0:
-            continue
-        fallback_sizes.append(sz)
-        vcodec = f.get("vcodec") or "none"
-        acodec = f.get("acodec") or "none"
-        height = int(f.get("height") or 0)
-        if vcodec == "none" and acodec != "none":
-            if sz > best_audio:
-                best_audio = sz
-        elif vcodec != "none" and height <= 720:
-            if acodec != "none":
-                if sz > best_combined_720:
-                    best_combined_720 = sz
-            elif sz > best_video_720:
-                best_video_720 = sz
-    if best_video_720:
-        return best_video_720 + best_audio
-    if best_combined_720:
-        return best_combined_720
-    if best_audio:
-        return best_audio
-    return min(fallback_sizes) if fallback_sizes else 0
+    sizes = []
+    for f in info.get("formats", []) or []:
+        try: sizes.append(int(f.get("filesize") or f.get("filesize_approx") or 0))
+        except Exception: pass
+    return max(sizes) if sizes else 0
 
 def ensure_pending_requests(context: ContextTypes.DEFAULT_TYPE) -> dict:
     return context.user_data.setdefault("pending_requests", {})
@@ -168,8 +141,6 @@ def _cleanup_old_downloads_sync():
     now = time.time()
     try:
         for item in BASE_DOWNLOAD_DIR.iterdir():
-            if item.name == "web_library":
-                continue
             try:
                 if now - item.stat().st_mtime > OLD_DOWNLOADS_EXPIRE_SECONDS:
                     shutil.rmtree(item) if item.is_dir() else item.unlink()
@@ -181,14 +152,6 @@ def _force_cleanup_all_sync() -> int:
     try:
         for item in BASE_DOWNLOAD_DIR.iterdir():
             try:
-                if item.name == "web_library" and item.is_dir():
-                    for sub in item.iterdir():
-                        try:
-                            if sub.is_file():
-                                sub.unlink()
-                                removed += 1
-                        except Exception: pass
-                    continue
                 if item.is_dir(): shutil.rmtree(item)
                 else: item.unlink()
                 removed += 1

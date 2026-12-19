@@ -35,9 +35,6 @@ ADSTERRA_LINK = os.getenv(
 BASE_DOWNLOAD_DIR = Path("./downloads")
 WEB_DIR = BASE_DOWNLOAD_DIR / "web_library"
 WEB_DIR.mkdir(parents=True, exist_ok=True)
-MAX_WEB_FILE_BYTES = 49 * 1000 * 1000
-WEB_FILE_TTL_SECONDS = 2 * 3600
-WEB_LIBRARY_MAX_BYTES = 500 * 1024 * 1024
 
 DB_PATH = "playzone_core.db"
 
@@ -95,26 +92,11 @@ DOWNLOAD_POOL = ThreadPoolExecutor(max_workers=10)
 def cleanup_cron():
     while True:
         try:
-            WEB_DIR.mkdir(parents=True, exist_ok=True)
             now = time.time()
-            files_info = []
-            total_bytes = 0
             for file_path in WEB_DIR.glob("*"):
-                if not file_path.is_file():
-                    continue
-                st = file_path.stat()
-                if now - st.st_mtime > WEB_FILE_TTL_SECONDS:
+                if file_path.is_file() and now - file_path.stat().st_mtime > 86400:
                     file_path.unlink(missing_ok=True)
-                else:
-                    files_info.append((st.st_mtime, st.st_size, file_path))
-                    total_bytes += st.st_size
-            if total_bytes > WEB_LIBRARY_MAX_BYTES:
-                files_info.sort(key=lambda x: x[0])
-                for _, fsz, fp in files_info:
-                    if total_bytes <= WEB_LIBRARY_MAX_BYTES:
-                        break
-                    fp.unlink(missing_ok=True)
-                    total_bytes -= fsz
+            
             with get_db() as conn:
                 conn.execute("DELETE FROM progress WHERE ? - timestamp > 86400", (now,))
                 conn.execute("DELETE FROM ads WHERE ? - created_at > 3600", (now,))
@@ -122,15 +104,15 @@ def cleanup_cron():
                 conn.commit()
         except Exception:
             pass
-        time.sleep(600)
+        time.sleep(1800)
 
 threading.Thread(target=cleanup_cron, daemon=True).start()
 
 # --- خيارات yt-dlp الأساسية والمحصنة ---
 def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
     opts = {
-        "quiet": False,
-        "no_warnings": False,
+        "quiet": True,
+        "no_warnings": True,
         "noplaylist": True,
         "playlist_items": "1",
         "retries": 15,
@@ -139,10 +121,14 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
         "cachedir": False,
         "concurrent_fragment_downloads": 5,
         "no_check_certificate": True,
-        "js_runtimes": {"node": {}},
-        "remote_components": ["ejs:github"],
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android", "ios", "tv"],
+                "player_skip": ["web", "mweb"]
+            }
+        },
         "http_headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9"
         }
     }
@@ -179,10 +165,9 @@ def get_js():
 
 @app.get("/api/download_file/{filename}")
 def download_file_direct(filename: str):
-    safe_name = Path(filename).name
-    file_path = WEB_DIR / safe_name
+    file_path = WEB_DIR / filename
     if not file_path.exists():
-        job_prefix = safe_name.split('.')[0]
+        job_prefix = filename.split('.')[0]
         matching = [f for f in WEB_DIR.glob(f"{job_prefix}.*") if not f.name.endswith(".part")]
         if matching:
             file_path = matching[0]
@@ -479,13 +464,9 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
             except Exception:
                 pass
 
-    WEB_DIR.mkdir(parents=True, exist_ok=True)
     opts = get_hardened_ydl_options(outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s', progress_hook=hook)
-    opts["max_filesize"] = MAX_WEB_FILE_BYTES
     max_fs = "49M"
-    video_max_fs = "40M"
-    combined_max_fs = "47M"
-
+    
     if mode == 'raw_audio':
         opts.update({
             'format': f"bestaudio[acodec=opus][filesize<?{max_fs}]/bestaudio[ext=m4a][filesize<?{max_fs}]/bestaudio/best"
@@ -502,13 +483,9 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
     elif mode == 'raw_video':
         opts.update({
             'format': (
-                f"bestvideo[vcodec^=avc1][filesize<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][filesize<={combined_max_fs}]/"
-                f"bestvideo[vcodec^=avc1][filesize_approx<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"bestvideo[vcodec^=avc1][filesize<?{video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][filesize<?{combined_max_fs}]/"
-                f"best[filesize<?{combined_max_fs}]/"
-                f"best"
+                f"bestvideo[vcodec^=avc1][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][filesize<?{max_fs}]/"
+                f"bestvideo+bestaudio/best"
             ),
             'merge_output_format': 'mp4',
             'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '320k']}
@@ -517,14 +494,9 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
         target_res = res if res and res != 'best' else '720'
         opts.update({
             'format': (
-                f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][height<={target_res}][filesize<={combined_max_fs}]/"
-                f"bestvideo[vcodec^=avc1][height<={target_res}][filesize_approx<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<?{video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"bestvideo[vcodec^=avc1][height<=480][filesize<?{video_max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][filesize<?{combined_max_fs}]/"
-                f"best[filesize<?{combined_max_fs}]/"
-                f"best"
+                f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][height<={target_res}][filesize<?{max_fs}]/"
+                f"bestvideo+bestaudio/best"
             ),
             'merge_output_format': 'mp4',
             'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '192k']}
@@ -558,10 +530,7 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
                 conn.commit()
             stat_inc_sync("web_downloads", 1)
     except Exception as e:
-        err_str = str(e)
-        if "max-filesize" in err_str.lower() or "larger than" in err_str.lower():
-            err_str = "حجم الملف يتجاوز الحد المسموح (49 MB)."
-        payload = {"status": "error", "error": err_str}
+        payload = {"status": "error", "error": str(e)}
         with get_db() as conn:
             conn.execute("UPDATE progress SET status='error', data=? WHERE job_id=?", (json.dumps(payload), job_id))
             conn.commit()
@@ -644,30 +613,19 @@ async def send_to_telegram(request: Request):
             
             uploaded_file = form.get("file")
             if uploaded_file and hasattr(uploaded_file, "filename") and uploaded_file.filename:
-                WEB_DIR.mkdir(parents=True, exist_ok=True)
                 ext = ".mp3" if is_audio else ".mp4"
                 temp_name = f"temp_upload_{uuid.uuid4().hex[:8]}{ext}"
                 file_path = WEB_DIR / temp_name
-                written = 0
                 with open(file_path, "wb") as f_out:
-                    while True:
-                        chunk = await uploaded_file.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        if written > MAX_WEB_FILE_BYTES:
-                            f_out.close()
-                            file_path.unlink(missing_ok=True)
-                            return {"success": False, "error": "حجم الملف يتجاوز 50 ميجابايت."}
-                        f_out.write(chunk)
+                    f_out.write(await uploaded_file.read())
                 temp_file_created = True
 
         if not file_path and file_url:
-            filename = Path(file_url.split("/")[-1]).name
+            filename = file_url.split("/")[-1]
             file_path = WEB_DIR / filename
 
         if (not file_path or not file_path.exists()) and file_url:
-            job_prefix = Path(file_url.split("/")[-1]).name.split(".")[0]
+            job_prefix = file_url.split("/")[-1].split(".")[0]
             matching_files = [f for f in WEB_DIR.glob(f"{job_prefix}.*") if not f.name.endswith(".part")]
             if matching_files:
                 file_path = matching_files[0]
@@ -678,7 +636,7 @@ async def send_to_telegram(request: Request):
         if not TELEGRAM_TOKEN:
             return {"success": False, "error": "توكن البوت غير مفعل بالخلفية."}
 
-        if file_path.stat().st_size > MAX_WEB_FILE_BYTES:
+        if file_path.stat().st_size / (1024 * 1024) > 49.5:
             if temp_file_created: file_path.unlink(missing_ok=True)
             return {"success": False, "error": "حجم الملف يتجاوز 50 ميجابايت."}
 
