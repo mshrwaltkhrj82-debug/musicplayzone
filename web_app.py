@@ -24,7 +24,6 @@ try:
 except ImportError:
     def stat_inc_sync(key: str, value: int = 1): pass
 
-# --- التكوين السحابي والإعدادات العامة ---
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 BOT_USERNAME = os.getenv("BOT_USERNAME", "MusicPlayZoneBot")
 ADSTERRA_LINK = os.getenv(
@@ -50,7 +49,6 @@ app.add_middleware(
 
 app.mount("/files", StaticFiles(directory=WEB_DIR), name="files")
 
-# --- إدارة قاعدة البيانات المحلية (SQLite - WAL Mode) ---
 @contextmanager
 def get_db():
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
@@ -96,7 +94,7 @@ def cleanup_cron():
             for file_path in WEB_DIR.glob("*"):
                 if file_path.is_file() and now - file_path.stat().st_mtime > 86400:
                     file_path.unlink(missing_ok=True)
-            
+
             with get_db() as conn:
                 conn.execute("DELETE FROM progress WHERE ? - timestamp > 86400", (now,))
                 conn.execute("DELETE FROM ads WHERE ? - created_at > 3600", (now,))
@@ -108,11 +106,10 @@ def cleanup_cron():
 
 threading.Thread(target=cleanup_cron, daemon=True).start()
 
-# --- خيارات yt-dlp الأساسية والمحصنة ---
 def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
     opts = {
-        "quiet": True,
-        "no_warnings": True,
+        "quiet": False,
+        "no_warnings": False,
         "noplaylist": True,
         "playlist_items": "1",
         "retries": 15,
@@ -121,14 +118,10 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
         "cachedir": False,
         "concurrent_fragment_downloads": 5,
         "no_check_certificate": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
-            }
-        },
+        "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
         "http_headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9"
         }
     }
@@ -140,8 +133,6 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
     return opts
-
-# --- المسارات والـ API Endpoints ---
 
 @app.get("/")
 def home():
@@ -171,7 +162,7 @@ def download_file_direct(filename: str):
         matching = [f for f in WEB_DIR.glob(f"{job_prefix}.*") if not f.name.endswith(".part")]
         if matching:
             file_path = matching[0]
-            
+
     if file_path.exists() and file_path.is_file():
         media_type = "audio/mpeg" if file_path.name.endswith(".mp3") else "video/mp4"
         return FileResponse(file_path, filename=file_path.name, media_type=media_type)
@@ -185,7 +176,7 @@ async def ping_session(request: Request):
         device = str(data.get("device", "غير معروف"))
         client_ip = request.client.host if request.client else "unknown"
         clean_ip = client_ip.replace('.', '_').replace(':', '_')
-        
+
         doc_id = f"usr_{tg_id}" if (tg_id != "زائر مجهول" and tg_id.isdigit()) else f"anon_{clean_ip}"
         now_ts = time.time()
 
@@ -240,11 +231,11 @@ def get_web_visitors_report() -> str:
                 d = doc.to_dict()
                 tg_key = str(d.get('tg_id', '')).strip()
                 v_key = tg_key if tg_key != "زائر مجهول" else d.get('session_id')
-                
+
                 if v_key in seen_users:
                     continue
                 seen_users.add(v_key)
-                
+
                 rows.append(d)
                 if float(d.get('last_ping', 0)) >= online_threshold:
                     online_count += 1
@@ -261,15 +252,15 @@ def get_web_visitors_report() -> str:
             for r in cursor.fetchall():
                 tg_key = str(r['tg_id']).strip()
                 v_key = tg_key if tg_key != "زائر مجهول" else r['session_id']
-                
+
                 if v_key in seen_users:
                     continue
                 seen_users.add(v_key)
-                
+
                 lp = float(r['last_ping'])
                 if lp >= online_threshold:
                     online_count += 1
-                    
+
                 rows.append({
                     'tg_id': r['tg_id'],
                     'device': r['device'],
@@ -292,11 +283,11 @@ def get_web_visitors_report() -> str:
         last_ping = float(r.get('last_ping', 0))
         is_online = last_ping >= online_threshold
         status_str = "🟢 أونلاين" if is_online else "🔴 غير متواجد"
-        
+
         dt = datetime.fromtimestamp(last_ping, tz=timezone.utc).astimezone(local_tz)
         exact_time = dt.strftime('%Y-%m-%d %I:%M %p')
         device_str = r.get('device') or "متصفح ويب 🌐"
-        
+
         user_header = "👤 <b>زائر مجهول</b>"
         id_line = ""
 
@@ -310,7 +301,7 @@ def get_web_visitors_report() -> str:
                     full_name = f"{first_name} {last_name}".strip() or "مستخدم"
                     username = u.get('username')
                     uname_str = f" (@{esc(username)})" if username and username != "لا يوجد" and username != "" else ""
-                    
+
                     user_header = f"👤 <code>{full_name}</code>{uname_str}"
                     id_line = f"\n  └ 🆔 <code>{tg_id_str}</code>"
                 else:
@@ -341,10 +332,10 @@ async def api_search(request: Request):
         opts['extract_flat'] = True
         if 'playlist_items' in opts: del opts['playlist_items']
         if 'noplaylist' in opts: del opts['noplaylist']
-        
+
         with yt_dlp.YoutubeDL(opts) as ydl:
             raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
-            
+
         entries = raw_results.get("entries") or []
         valid_videos = []
         for entry in entries:
@@ -356,10 +347,9 @@ async def api_search(request: Request):
                     entry.get("thumbnails")[0].get("url") if entry.get("thumbnails")
                     else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
                 )
-                
-                # آلية الفحص الشامل لاسم الناشر في البحث
+
                 uploader = entry.get("uploader") or entry.get("creator") or entry.get("channel") or entry.get("uploader_id") or "غير معروف"
-                
+
                 valid_videos.append({
                     "id": video_id,
                     "title": title,
@@ -380,13 +370,11 @@ async def get_preview(request: Request):
         opts = get_hardened_ydl_options()
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
-            
-            # تحسين سحب صورة المعاينة للمنصات الأخرى
+
             thumb = info.get("thumbnail")
             if not thumb and info.get("thumbnails"):
                 thumb = info.get("thumbnails")[-1].get("url")
-                
-            # آلية الفحص الشامل لاسم الناشر في المعاينة
+
             uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
             return {
@@ -466,7 +454,7 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
 
     opts = get_hardened_ydl_options(outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s', progress_hook=hook)
     max_fs = "49M"
-    
+
     if mode == 'raw_audio':
         opts.update({
             'format': f"bestaudio[acodec=opus][filesize<?{max_fs}]/bestaudio[ext=m4a][filesize<?{max_fs}]/bestaudio/best"
@@ -501,11 +489,11 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
             'merge_output_format': 'mp4',
             'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '192k']}
         })
-    
+
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            
+
             matching_files = [f for f in WEB_DIR.glob(f"{job_id}.*") if not f.name.endswith(".part")]
             if matching_files:
                 filename = matching_files[0].name
@@ -513,7 +501,6 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
                 ext = 'mp3' if mode == 'audio' else 'mp4'
                 filename = f"{job_id}.{ext}"
 
-            # آلية الفحص الشامل لاسم الناشر في المعالجة النهائية
             uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
             payload = {
@@ -558,7 +545,7 @@ async def start_download(request: Request):
     with get_db() as conn:
         conn.execute("INSERT INTO progress (job_id, status, data, timestamp) VALUES (?, ?, ?, ?)", (job_id, "starting", "{}", time.time()))
         conn.commit()
-        
+
     DOWNLOAD_POOL.submit(bg_download_worker, job_id, url, mode, resolution)
     return {"success": True, "job_id": job_id}
 
@@ -610,7 +597,7 @@ async def send_to_telegram(request: Request):
                 duration = 0
             thumb = str(form.get("thumb", ""))
             file_url = str(form.get("file_url", ""))
-            
+
             uploaded_file = form.get("file")
             if uploaded_file and hasattr(uploaded_file, "filename") and uploaded_file.filename:
                 ext = ".mp3" if is_audio else ".mp4"
@@ -640,7 +627,6 @@ async def send_to_telegram(request: Request):
             if temp_file_created: file_path.unlink(missing_ok=True)
             return {"success": False, "error": "حجم الملف يتجاوز 50 ميجابايت."}
 
-        # استخراج الوقت الفعلي الدقيق باستخدام ffprobe وتجاهل الأخطاء
         final_duration = 0
         try:
             cmd_dur = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(file_path)]
@@ -656,13 +642,13 @@ async def send_to_telegram(request: Request):
 
         api_method = "sendAudio" if is_audio else "sendVideo"
         telegram_url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{api_method}"
-        
+
         time_str = f"{final_duration // 60:02d}:{final_duration % 60:02d}"
         if final_duration > 0:
             caption = f'- @P1ay_Z0ne_Bot , <a href="https://t.me/MusicPlayZoneBot">{time_str}</a>'
         else:
             caption = "- @P1ay_Z0ne_Bot"
-        
+
         share_bot_url = "https://t.me/MusicPlayZoneBot"
         share_text = "📥 حمّل أي فيديو أو أغنية MP3 في ثوانٍ!\n⚡ بوت سريع، مجاني وبأعلى جودة.\n👇 جرّبه الآن:"
         full_share_url = f"https://t.me/share/url?url={quote(share_bot_url)}&text={quote(share_text)}"
@@ -672,15 +658,14 @@ async def send_to_telegram(request: Request):
                 [{"text": "🌟 أعجبك البوت؟ شاركه", "url": full_share_url}]
             ]
         }
-        
+
         data_payload = {
             'chat_id': chat_id,
             'caption': caption,
             'parse_mode': 'HTML',
             'reply_markup': json.dumps(reply_markup)
         }
-        
-        # إرسال البيانات بشكل صحيح (عدم إرسال duration إذا كان صفر)
+
         if is_audio:
             data_payload.update({'title': title, 'performer': performer})
             if final_duration > 0:
@@ -689,7 +674,7 @@ async def send_to_telegram(request: Request):
             data_payload.update({'supports_streaming': True})
             if final_duration > 0:
                 data_payload['duration'] = final_duration
-                
+
             try:
                 cmd = ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', str(file_path)]
                 res = subprocess.run(cmd, capture_output=True, text=True)
@@ -698,35 +683,34 @@ async def send_to_telegram(request: Request):
             except Exception:
                 pass
 
-        # تنظيف العنوان ليكون اسم الملف
         safe_title = re.sub(r'[\\/*?:"<>|]', "", title).strip()
         if not safe_title:
             safe_title = "PlayZone_Media"
-        
+
         file_extension = file_path.suffix if file_path.suffix else ('.mp3' if is_audio else '.mp4')
         display_filename = f"{safe_title}{file_extension}"
 
         with open(file_path, 'rb') as f_media:
             files_payload = {'audio' if is_audio else 'video': (display_filename, f_media)}
-            
+
             if thumb and is_audio:
                 try:
                     t_res = requests.get(thumb, timeout=4)
                     if t_res.status_code == 200: files_payload['thumb'] = ('thumb.jpg', t_res.content, 'image/jpeg')
                 except Exception:
                     pass
-                    
+
             response = requests.post(telegram_url, data=data_payload, files=files_payload, timeout=120)
             res_data = response.json()
-        
+
         if temp_file_created:
             file_path.unlink(missing_ok=True)
 
-        if response.status_code == 200 and res_data.get("ok"): 
+        if response.status_code == 200 and res_data.get("ok"):
             return {"success": True}
         return {"success": False, "error": res_data.get("description", "تأكد من بدء المحادثة مع البوت أولاً.")}
-        
-    except Exception as e: 
+
+    except Exception as e:
         if temp_file_created and file_path and file_path.exists():
             file_path.unlink(missing_ok=True)
         return {"success": False, "error": str(e)}
