@@ -1,7 +1,7 @@
-python-telegram-bot==22.8
-httpx>=0.27,<0.29
-yt-dlp[default]
+python-telegram-bot==21.11.1
+yt-dlp
 firebase-admin
+httpx
 fastapi
 uvicorn
 jinja2
