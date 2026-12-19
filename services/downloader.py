@@ -7,7 +7,7 @@ import yt_dlp
 from pathlib import Path
 from urllib.parse import urlparse
 from telegram.ext import Application
-from core.config import COOKIES_FILE, LOCAL_API_URL, PROGRESS_UPDATE_SECONDS, EXECUTOR
+from core.config import COOKIES_FILE, LOCAL_API_URL, MAX_TELEGRAM_SIZE, PROGRESS_UPDATE_SECONDS, EXECUTOR
 from utils.helpers import cookie_file_is_usable, alert_admins_live, make_progress_bar, format_size
 from locales.language import _t
 
@@ -18,6 +18,7 @@ def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = No
         "quiet": False, "no_warnings": False, "noplaylist": True, "playlist_items": "1",
         "retries": 15, "fragment_retries": 15, "socket_timeout": 45, "cachedir": False,
         "concurrent_fragment_downloads": 10, "no_check_certificate": True,
+        "max_filesize": MAX_TELEGRAM_SIZE,
         "js_runtimes": {"node": {}},
         "remote_components": ["ejs:github"],
         "http_headers": {
@@ -29,27 +30,34 @@ def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = No
     if mode == "audio":
         opts["format"] = "bestaudio/best"
     else:
-        from core.config import LOCAL_API_URL
-        max_fs = "50M" if not LOCAL_API_URL else "2000M"
+        video_max_fs = "40M" if not LOCAL_API_URL else "1900M"
+        combined_max_fs = "47M" if not LOCAL_API_URL else "2000M"
 
         if resolution == "best":
             opts["format"] = (
-                f"bestvideo[vcodec^=avc1][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][filesize<?{max_fs}]/"
+                f"bestvideo[vcodec^=avc1][filesize<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][filesize<={combined_max_fs}]/"
+                f"bestvideo[vcodec^=avc1][filesize_approx<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"bestvideo[vcodec^=avc1][filesize<?{video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][filesize<?{combined_max_fs}]/"
+                f"best[filesize<?{combined_max_fs}]/"
                 f"best"
             )
         else:
             opts["format"] = (
-                f"bestvideo[vcodec^=avc1][height<={resolution}][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][height<={resolution}][filesize<?{max_fs}]/"
+                f"bestvideo[vcodec^=avc1][height<={resolution}][filesize<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][height<={resolution}][filesize<={combined_max_fs}]/"
+                f"bestvideo[vcodec^=avc1][height<={resolution}][filesize_approx<={video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"bestvideo[vcodec^=avc1][height<={resolution}][filesize<?{video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"bestvideo[vcodec^=avc1][height<=480][filesize<?{video_max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][filesize<?{combined_max_fs}]/"
+                f"best[filesize<?{combined_max_fs}]/"
                 f"best"
             )
 
         opts["merge_output_format"] = "mp4"
         opts["postprocessor_args"] = {"ffmpeg": ["-c:a", "aac", "-b:a", "320k"]}
 
-    from core.config import COOKIES_FILE
-    from utils.helpers import cookie_file_is_usable
     if cookie_file_is_usable(COOKIES_FILE):
         if job_dir:
             temp_cookie = job_dir / "cookies.txt"
@@ -66,6 +74,7 @@ def extract_metadata(url: str):
     opts["skip_download"] = True
     opts["extract_flat"] = False
     opts.pop("format", None)
+    opts.pop("max_filesize", None)
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=False)
