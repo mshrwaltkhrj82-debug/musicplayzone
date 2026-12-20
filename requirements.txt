@@ -1,10 +1,10 @@
 python-telegram-bot==21.11.1
 yt-dlp
-curl-cffip
+curl-cffi
 firebase-admin
 httpx
+requests
 fastapi
 uvicorn
 jinja2
-requests
 python-multipart
