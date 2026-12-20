@@ -3,6 +3,7 @@ import logging
 import asyncio
 import os
 
+# المكتبات الخاصة بتليجرام
 from telegram import (
     Update, 
     BotCommand, 
@@ -12,7 +13,6 @@ from telegram import (
     InlineKeyboardButton, 
     CopyTextButton
 )
-from telegram.error import Conflict
 from telegram.ext import (
     Application, 
     CommandHandler, 
@@ -21,6 +21,7 @@ from telegram.ext import (
     filters
 )
 
+# الاستدعاءات المحلية (تأكد من وجود هذه الملفات في مشروعك)
 from core.config import TOKEN, LOCAL_API_URL
 import core.security as sec
 from database.connection import init_db
@@ -31,6 +32,7 @@ from handlers.admin import admin_panel
 from handlers.callbacks import handle_callbacks
 from services.downloader import youtube_health_monitor
 
+# إعداد سجلات النظام (Logging)
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(message)s", level=logging.INFO)
 logger = logging.getLogger("PlayZoneEnterpriseBot")
 
@@ -52,19 +54,27 @@ async def user_id(update: Update, context):
 
 
 async def start_health_check_server():
+    """سيرفر ويب مدمج خفيف لتلبية فحص الجاهزية (Health Check) لمنصة Railway لضمان استقرار البوت 24 ساعة"""
     port = int(os.environ.get("PORT", 8080))
     
     async def handle_client(reader, writer):
         try:
-            data = await reader.read(1024)
+            try:
+                await asyncio.wait_for(reader.read(1024), timeout=5.0)
+            except asyncio.TimeoutError:
+                pass
+            # الرد المباشر بـ نجاح الفحص للحفاظ على استقرار الحاوية في السيرفر
             response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"status\":\"healthy\"}"
             writer.write(response.encode('utf-8'))
             await writer.drain()
         except Exception:
             pass
         finally:
-            writer.close()
-            await writer.wait_closed()
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
 
     try:
         server = await asyncio.start_server(handle_client, "0.0.0.0", port)
@@ -85,6 +95,7 @@ async def post_init(app: Application):
     admin_commands = user_commands + [BotCommand("admin", "لوحة التحكم / Admin Panel")]
 
     try:
+        # 1. تهيئة أوامر البوت العادية والأدمن
         await app.bot.set_my_commands(user_commands)
         for admin_id in parse_admin_ids():
             try:
@@ -92,37 +103,37 @@ async def post_init(app: Application):
             except Exception:
                 pass
 
+        # 2. الحفاظ على زر قائمة السلاش الافتراضي في الزاوية الداخلية دون تداخل
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
         logger.info("✅ تم تثبيت زر السلاش والمينيو الداخلي بنجاح.")
 
     except Exception as e:
         logger.warning(f"فشل تهيئة الأوامر: {e}")
 
+    # تشغيل المهام الخلفية مع الاحتفاظ بمرجع لها لمنع إلغائها تلقائياً
     try:
-        asyncio.create_task(youtube_health_monitor(app))
-        asyncio.create_task(start_health_check_server())
+        app.bot_data["_background_tasks"] = [
+            asyncio.create_task(youtube_health_monitor(app)),
+            asyncio.create_task(start_health_check_server()),
+        ]
     except Exception as e:
         logger.error(f"فشل تشغيل المهام الخلفية: {e}")
 
 
-async def error_handler(update, context):
-    if isinstance(context.error, Conflict):
-        logger.warning("⚠️ تعارض مؤقت في getUpdates أثناء إعادة التشغيل.")
-        return
-    logger.error(f"Unhandled error: {context.error}")
-
-
 def main():
+    # تم نقل المؤقت إلى هنا ليعمل قبل أي عملية أخرى في النظام
     logger.info("⏳ انتظار 10 ثوانٍ قبل بدء أي عملية في النظام...")
     time.sleep(10)
 
     if not TOKEN: 
         raise RuntimeError("المتغير البيئي TELEGRAM_TOKEN غير متوفر بالسيرفر!")
 
+    # تهيئة قاعدة البيانات والملفات
     init_db()
     sec.BANNED_USERS_CACHE = load_banned_users()
     _cleanup_old_downloads_sync()
 
+    # بناء البوت
     builder = Application.builder().token(TOKEN)
     if LOCAL_API_URL:
         builder.base_url(LOCAL_API_URL)
@@ -137,6 +148,7 @@ def main():
         .build()
     )
 
+    # إضافة الهاندلرز (Handlers)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("language", toggle_lang_command))
     app.add_handler(CommandHandler("links", show_playzone_links))
@@ -144,10 +156,10 @@ def main():
     app.add_handler(CommandHandler("admin", admin_panel))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_incoming_text))
     app.add_handler(CallbackQueryHandler(handle_callbacks))
-    app.add_error_handler(error_handler)
 
     logger.info("🚀 تم تشغيل البوت بنظام الإدارة المؤسسية (Enterprise Control Center) بنجاح.")
     
+    # تشغيل البوت
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 
