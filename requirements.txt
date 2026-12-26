@@ -2,6 +2,7 @@ python-telegram-bot==21.11.1
 yt-dlp[default]
 bgutil-ytdlp-pot-provider
 deno
+PySocks
 firebase-admin
 httpx
 fastapi
