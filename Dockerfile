@@ -7,7 +7,7 @@ ENV PYTHONUNBUFFERED=1
 
 # تحديث النظام وتثبيت FFmpeg والأدوات المساعدة بشكل إجباري
 RUN apt-get update && \
-    apt-get install -y ffmpeg aria2 && \
+    apt-get install -y ffmpeg aria2 nodejs && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
