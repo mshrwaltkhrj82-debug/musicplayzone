@@ -108,8 +108,22 @@ def cleanup_cron():
 
 threading.Thread(target=cleanup_cron, daemon=True).start()
 
+
+def _is_youtube_bot_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return any(k in msg for k in ["sign in to confirm", "not a bot", "login_required", "cookies"])
+
+
 # --- خيارات yt-dlp الأساسية والمحصنة ---
-def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
+def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None, use_cookies=True):
+    cookie_path = Path("cookies.txt")
+    has_cookies = use_cookies and cookie_path.exists() and cookie_path.stat().st_size > 0
+    youtube_clients = (
+        ["tv", "web_safari", "web", "mweb"]
+        if has_cookies
+        else ["android_vr", "tv_embedded", "ios", "android"]
+    )
+
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -123,8 +137,7 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
         "no_check_certificate": True,
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
+                "player_client": youtube_clients
             }
         },
         "http_headers": {
@@ -132,8 +145,7 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
             "Accept-Language": "en-US,en;q=0.9"
         }
     }
-    cookie_path = Path("cookies.txt")
-    if cookie_path.exists() and cookie_path.stat().st_size > 0:
+    if has_cookies:
         opts["cookiefile"] = str(cookie_path)
     if outtmpl_path:
         opts["outtmpl"] = str(outtmpl_path)
@@ -342,8 +354,19 @@ async def api_search(request: Request):
         if 'playlist_items' in opts: del opts['playlist_items']
         if 'noplaylist' in opts: del opts['noplaylist']
         
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
+        except Exception as e:
+            if _is_youtube_bot_error(e):
+                fallback_opts = get_hardened_ydl_options(use_cookies=False)
+                fallback_opts['extract_flat'] = True
+                fallback_opts.pop('playlist_items', None)
+                fallback_opts.pop('noplaylist', None)
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
+            else:
+                raise
             
         entries = raw_results.get("entries") or []
         valid_videos = []
@@ -378,24 +401,32 @@ async def get_preview(request: Request):
         data = await request.json()
         url = data.get("url", "")
         opts = get_hardened_ydl_options()
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as e:
+            if _is_youtube_bot_error(e):
+                fallback_opts = get_hardened_ydl_options(use_cookies=False)
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+            else:
+                raise
             
-            # تحسين سحب صورة المعاينة للمنصات الأخرى
-            thumb = info.get("thumbnail")
-            if not thumb and info.get("thumbnails"):
-                thumb = info.get("thumbnails")[-1].get("url")
-                
-            # آلية الفحص الشامل لاسم الناشر في المعاينة
-            uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
+        # تحسين سحب صورة المعاينة للمنصات الأخرى
+        thumb = info.get("thumbnail")
+        if not thumb and info.get("thumbnails"):
+            thumb = info.get("thumbnails")[-1].get("url")
+            
+        # آلية الفحص الشامل لاسم الناشر في المعاينة
+        uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
-            return {
-                "success": True,
-                "title": info.get("title", "بدون عنوان"),
-                "thumb": thumb or "",
-                "uploader": uploader,
-                "duration": info.get("duration", 0)
-            }
+        return {
+            "success": True,
+            "title": info.get("title", "بدون عنوان"),
+            "thumb": thumb or "",
+            "uploader": uploader,
+            "duration": info.get("duration", 0)
+        }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -464,71 +495,84 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
             except Exception:
                 pass
 
-    opts = get_hardened_ydl_options(outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s', progress_hook=hook)
-    max_fs = "49M"
-    
-    if mode == 'raw_audio':
-        opts.update({
-            'format': f"bestaudio[acodec=opus][filesize<?{max_fs}]/bestaudio[ext=m4a][filesize<?{max_fs}]/bestaudio/best"
-        })
-    elif mode == 'audio':
-        opts.update({
-            'format': 'bestaudio/best',
-            'postprocessors': [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'mp3',
-                'preferredquality': '192'
-            }]
-        })
-    elif mode == 'raw_video':
-        opts.update({
-            'format': (
-                f"bestvideo[vcodec^=avc1][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][filesize<?{max_fs}]/"
-                f"bestvideo+bestaudio/best"
-            ),
-            'merge_output_format': 'mp4',
-            'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '320k']}
-        })
-    else:
-        target_res = res if res and res != 'best' else '720'
-        opts.update({
-            'format': (
-                f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
-                f"best[ext=mp4][height<={target_res}][filesize<?{max_fs}]/"
-                f"bestvideo+bestaudio/best"
-            ),
-            'merge_output_format': 'mp4',
-            'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '192k']}
-        })
+    def build_opts(use_cookies: bool = True):
+        opts = get_hardened_ydl_options(
+            outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s',
+            progress_hook=hook,
+            use_cookies=use_cookies
+        )
+        max_fs = "49M"
+
+        if mode == 'raw_audio':
+            opts.update({
+                'format': f"bestaudio[acodec=opus][filesize<?{max_fs}]/bestaudio[ext=m4a][filesize<?{max_fs}]/bestaudio/best"
+            })
+        elif mode == 'audio':
+            opts.update({
+                'format': 'bestaudio/best',
+                'postprocessors': [{
+                    'key': 'FFmpegExtractAudio',
+                    'preferredcodec': 'mp3',
+                    'preferredquality': '192'
+                }]
+            })
+        elif mode == 'raw_video':
+            opts.update({
+                'format': (
+                    f"bestvideo[vcodec^=avc1][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
+                    f"best[ext=mp4][filesize<?{max_fs}]/"
+                    f"bestvideo+bestaudio/best"
+                ),
+                'merge_output_format': 'mp4',
+                'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '320k']}
+            })
+        else:
+            target_res = res if res and res != 'best' else '720'
+            opts.update({
+                'format': (
+                    f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
+                    f"best[ext=mp4][height<={target_res}][filesize<?{max_fs}]/"
+                    f"bestvideo+bestaudio/best"
+                ),
+                'merge_output_format': 'mp4',
+                'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '192k']}
+            })
+        return opts
     
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            
-            matching_files = [f for f in WEB_DIR.glob(f"{job_id}.*") if not f.name.endswith(".part")]
-            if matching_files:
-                filename = matching_files[0].name
+        try:
+            with yt_dlp.YoutubeDL(build_opts(use_cookies=True)) as ydl:
+                info = ydl.extract_info(url, download=True)
+        except Exception as e:
+            if _is_youtube_bot_error(e):
+                with yt_dlp.YoutubeDL(build_opts(use_cookies=False)) as ydl:
+                    info = ydl.extract_info(url, download=True)
             else:
-                ext = 'mp3' if mode == 'audio' else 'mp4'
-                filename = f"{job_id}.{ext}"
+                raise
+            
+        matching_files = [f for f in WEB_DIR.glob(f"{job_id}.*") if not f.name.endswith(".part")]
+        if matching_files:
+            filename = matching_files[0].name
+        else:
+            ext = 'mp3' if mode == 'audio' else 'mp4'
+            filename = f"{job_id}.{ext}"
 
-            # آلية الفحص الشامل لاسم الناشر في المعالجة النهائية
-            uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
+        # آلية الفحص الشامل لاسم الناشر في المعالجة النهائية
+        uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
-            payload = {
-                "status": "completed",
-                "url": f"/files/{filename}",
-                "title": info.get('title', 'مقطع'),
-                "thumb": info.get('thumbnail', ''),
-                "uploader": uploader,
-                "duration": info.get('duration', 0),
-                "is_audio": mode in ['audio', 'raw_audio']
-            }
-            with get_db() as conn:
-                conn.execute("UPDATE progress SET status='completed', data=? WHERE job_id=?", (json.dumps(payload), job_id))
-                conn.commit()
-            stat_inc_sync("web_downloads", 1)
+        payload = {
+            "status": "completed",
+            "url": f"/files/{filename}",
+            "title": info.get('title', 'مقطع'),
+            "thumb": info.get('thumbnail', ''),
+            "uploader": uploader,
+            "duration": info.get('duration', 0),
+            "is_audio": mode in ['audio', 'raw_audio']
+        }
+        with get_db() as conn:
+            conn.execute("UPDATE progress SET status='completed', data=? WHERE job_id=?", (json.dumps(payload), job_id))
+            conn.commit()
+        stat_inc_sync("web_downloads", 1)
     except Exception as e:
         payload = {"status": "error", "error": str(e)}
         with get_db() as conn:
