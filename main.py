@@ -59,10 +59,7 @@ async def start_health_check_server():
     
     async def handle_client(reader, writer):
         try:
-            try:
-                await asyncio.wait_for(reader.read(1024), timeout=5.0)
-            except asyncio.TimeoutError:
-                pass
+            data = await reader.read(1024)
             # الرد المباشر بـ نجاح الفحص للحفاظ على استقرار الحاوية في السيرفر
             response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"status\":\"healthy\"}"
             writer.write(response.encode('utf-8'))
@@ -70,11 +67,8 @@ async def start_health_check_server():
         except Exception:
             pass
         finally:
-            try:
-                writer.close()
-                await writer.wait_closed()
-            except Exception:
-                pass
+            writer.close()
+            await writer.wait_closed()
 
     try:
         server = await asyncio.start_server(handle_client, "0.0.0.0", port)
@@ -110,12 +104,10 @@ async def post_init(app: Application):
     except Exception as e:
         logger.warning(f"فشل تهيئة الأوامر: {e}")
 
-    # تشغيل المهام الخلفية مع الاحتفاظ بمرجع لها لمنع إلغائها تلقائياً
+    # تشغيل المهام الخلفية
     try:
-        app.bot_data["_background_tasks"] = [
-            asyncio.create_task(youtube_health_monitor(app)),
-            asyncio.create_task(start_health_check_server()),
-        ]
+        asyncio.create_task(youtube_health_monitor(app))
+        asyncio.create_task(start_health_check_server())
     except Exception as e:
         logger.error(f"فشل تشغيل المهام الخلفية: {e}")
 

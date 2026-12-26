@@ -3,10 +3,7 @@ import sys
 import uuid
 import time
 import json
-import shutil
-import asyncio
 import sqlite3
-import tempfile
 import threading
 import subprocess
 import requests
@@ -111,127 +108,38 @@ def cleanup_cron():
 
 threading.Thread(target=cleanup_cron, daemon=True).start()
 
-# --- إدارة نسخة مؤقتة من الكوكيز لمنع تلف الملف عند التزامن ---
-@contextmanager
-def temp_cookie_copy(src: str = "cookies.txt"):
-    src_path = Path(src)
-    tmp_path = None
-    try:
-        if src_path.exists() and src_path.stat().st_size > 0:
-            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
-            tmp.close()
-            shutil.copyfile(src_path, tmp.name)
-            tmp_path = tmp.name
-        yield tmp_path
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-
 # --- خيارات yt-dlp الأساسية والمحصنة ---
-def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None, cookiefile_path=None):
-    has_cookies = bool(cookiefile_path and os.path.exists(cookiefile_path) and os.path.getsize(cookiefile_path) > 0)
-    if not has_cookies and cookiefile_path is None:
-        cookie_path = Path("cookies.txt")
-        if cookie_path.exists() and cookie_path.stat().st_size > 0:
-            cookiefile_path = str(cookie_path)
-            has_cookies = True
-
-    yt_clients = ["web", "mweb", "tv"] if has_cookies else ["android", "ios", "tv", "web"]
-
+def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None):
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "playlist_items": "1",
-        "retries": 10,
-        "fragment_retries": 10,
+        "retries": 15,
+        "fragment_retries": 15,
         "socket_timeout": 30,
         "cachedir": False,
         "concurrent_fragment_downloads": 5,
         "no_check_certificate": True,
         "extractor_args": {
             "youtube": {
-                "player_client": yt_clients,
+                "player_client": ["android", "ios", "tv"],
+                "player_skip": ["web", "mweb"]
             }
         },
         "http_headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9"
         }
     }
-    if has_cookies and cookiefile_path:
-        opts["cookiefile"] = str(cookiefile_path)
+    cookie_path = Path("cookies.txt")
+    if cookie_path.exists() and cookie_path.stat().st_size > 0:
+        opts["cookiefile"] = str(cookie_path)
     if outtmpl_path:
         opts["outtmpl"] = str(outtmpl_path)
     if progress_hook:
         opts["progress_hooks"] = [progress_hook]
     return opts
-
-# --- حساب الحجم الحقيقي الدقيق للفيديو والصوت في المعاينة ---
-def _stream_real_bytes(fmt: dict | None, duration: float) -> int:
-    if not fmt:
-        return 0
-    exact = fmt.get("filesize")
-    if exact and exact > 0:
-        return int(exact)
-    approx = fmt.get("filesize_approx")
-    if approx and approx > 0:
-        return int(approx)
-    bitrate_kbps = fmt.get("vbr") or fmt.get("abr") or fmt.get("tbr") or 0
-    if bitrate_kbps and duration:
-        return int((bitrate_kbps * 1000 / 8) * duration)
-    return 0
-
-def _pick_best_audio_format(formats: list[dict]) -> dict | None:
-    audio_formats = [
-        f for f in formats
-        if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
-    ]
-    if not audio_formats:
-        return None
-    audio_formats.sort(
-        key=lambda f: (f.get("ext") == "m4a", f.get("abr") or f.get("tbr") or 0),
-        reverse=True,
-    )
-    return audio_formats[0]
-
-def compute_real_preview_sizes(info: dict) -> dict:
-    formats = info.get("formats") or []
-    duration = float(info.get("duration") or 0)
-    best_audio = _pick_best_audio_format(formats)
-    audio_bytes = _stream_real_bytes(best_audio, duration)
-
-    resolutions = {}
-    for target_h in (360, 480, 720, 1080):
-        candidates = [
-            f for f in formats
-            if (f.get("height") or 0) <= target_h
-            and f.get("vcodec") not in (None, "none")
-        ]
-        if not candidates:
-            continue
-        candidates.sort(
-            key=lambda f: (
-                f.get("height") or 0,
-                1 if str(f.get("vcodec") or "").startswith("avc1") else 0,
-                1 if f.get("ext") == "mp4" else 0,
-                f.get("tbr") or 0,
-            ),
-            reverse=True,
-        )
-        chosen = candidates[0]
-        v_bytes = _stream_real_bytes(chosen, duration)
-        has_embedded_audio = chosen.get("acodec") not in (None, "none")
-        total_bytes = v_bytes + (0 if has_embedded_audio else audio_bytes)
-        if total_bytes > 0:
-            resolutions[str(target_h)] = round(total_bytes / 1048576, 1)
-
-    return {
-        "audio_mb": round(audio_bytes / 1048576, 1) if audio_bytes > 0 else 0,
-        "video_mb": resolutions,
-    }
 
 # --- المسارات والـ API Endpoints ---
 
@@ -260,12 +168,9 @@ def download_file_direct(filename: str):
     file_path = WEB_DIR / filename
     if not file_path.exists():
         job_prefix = filename.split('.')[0]
-        matching = [
-            f for f in WEB_DIR.glob(f"{job_prefix}.*")
-            if not f.name.endswith((".part", ".ytdl", ".tmp", ".temp"))
-        ]
+        matching = [f for f in WEB_DIR.glob(f"{job_prefix}.*") if not f.name.endswith(".part")]
         if matching:
-            file_path = max(matching, key=lambda p: p.stat().st_size)
+            file_path = matching[0]
             
     if file_path.exists() and file_path.is_file():
         media_type = "audio/mpeg" if file_path.name.endswith(".mp3") else "video/mp4"
@@ -426,79 +331,71 @@ def get_web_visitors_report() -> str:
 def api_admin_web_visitors():
     return {"report": get_web_visitors_report()}
 
-def _search_sync(query: str) -> list[dict]:
-    with temp_cookie_copy() as cookie_tmp:
-        opts = get_hardened_ydl_options(cookiefile_path=cookie_tmp)
-        opts['extract_flat'] = True
-        opts.pop('playlist_items', None)
-        opts.pop('noplaylist', None)
-
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
-
-    entries = raw_results.get("entries") or []
-    valid_videos = []
-    for entry in entries:
-        if not entry:
-            continue
-        video_id = entry.get("id")
-        title = entry.get("title")
-        if video_id and title:
-            thumb_url = entry.get("thumbnail") or (
-                entry.get("thumbnails")[0].get("url") if entry.get("thumbnails")
-                else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-            )
-            uploader = entry.get("uploader") or entry.get("creator") or entry.get("channel") or entry.get("uploader_id") or "غير معروف"
-            valid_videos.append({
-                "id": video_id,
-                "title": title,
-                "duration": entry.get("duration") or 0,
-                "uploader": uploader,
-                "thumbnail": thumb_url
-            })
-        if len(valid_videos) == 15:
-            break
-    return valid_videos
-
 @app.post("/api/search")
 async def api_search(request: Request):
     stat_inc_sync("web_requests", 1)
     try:
         data = await request.json()
         query = data.get("query", "")
-        valid_videos = await asyncio.to_thread(_search_sync, query)
+        opts = get_hardened_ydl_options()
+        opts['extract_flat'] = True
+        if 'playlist_items' in opts: del opts['playlist_items']
+        if 'noplaylist' in opts: del opts['noplaylist']
+        
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
+            
+        entries = raw_results.get("entries") or []
+        valid_videos = []
+        for entry in entries:
+            if not entry: continue
+            video_id = entry.get("id")
+            title = entry.get("title")
+            if video_id and title:
+                thumb_url = entry.get("thumbnail") or (
+                    entry.get("thumbnails")[0].get("url") if entry.get("thumbnails")
+                    else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+                )
+                
+                # آلية الفحص الشامل لاسم الناشر في البحث
+                uploader = entry.get("uploader") or entry.get("creator") or entry.get("channel") or entry.get("uploader_id") or "غير معروف"
+                
+                valid_videos.append({
+                    "id": video_id,
+                    "title": title,
+                    "duration": entry.get("duration") or 0,
+                    "uploader": uploader,
+                    "thumbnail": thumb_url
+                })
+            if len(valid_videos) == 15: break
         return {"success": True, "entries": valid_videos}
     except Exception as e:
         return {"success": False, "error": str(e)}
-
-def _preview_sync(url: str) -> dict:
-    with temp_cookie_copy() as cookie_tmp:
-        opts = get_hardened_ydl_options(cookiefile_path=cookie_tmp)
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-
-    thumb = info.get("thumbnail")
-    if not thumb and info.get("thumbnails"):
-        thumb = info.get("thumbnails")[-1].get("url")
-
-    uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
-    real_sizes = compute_real_preview_sizes(info)
-
-    return {
-        "success": True,
-        "title": info.get("title", "بدون عنوان"),
-        "thumb": thumb or "",
-        "uploader": uploader,
-        "duration": info.get("duration", 0),
-        "sizes": real_sizes
-    }
 
 @app.post("/api/preview")
 async def get_preview(request: Request):
     try:
         data = await request.json()
         url = data.get("url", "")
-        return await asyncio.to_thread(_preview_sync, url)
+        opts = get_hardened_ydl_options()
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            
+            # تحسين سحب صورة المعاينة للمنصات الأخرى
+            thumb = info.get("thumbnail")
+            if not thumb and info.get("thumbnails"):
+                thumb = info.get("thumbnails")[-1].get("url")
+                
+            # آلية الفحص الشامل لاسم الناشر في المعاينة
+            uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
+
+            return {
+                "success": True,
+                "title": info.get("title", "بدون عنوان"),
+                "thumb": thumb or "",
+                "uploader": uploader,
+                "duration": info.get("duration", 0)
+            }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -542,13 +439,13 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
                 return
             last_update[0] = now
 
-            total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
+            total = d.get('total_bytes') or d.get('total_bytes_estimate', 1)
             downloaded = d.get('downloaded_bytes', 0)
             speed = d.get('speed', 0)
             payload = {
                 "status": "downloading",
                 "percent": round((downloaded / total) * 100, 1) if total > 0 else 0,
-                "total_mb": f"{total / 1048576:.1f} MB" if total > 0 else "0.0 MB",
+                "total_mb": f"{total / 1048576:.1f} MB",
                 "dl_mb": f"{downloaded / 1048576:.1f} MB",
                 "spd_mb": f"{speed / 1048576:.1f} MB/s" if speed else "0 MB/s"
             }
@@ -567,79 +464,56 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
             except Exception:
                 pass
 
+    opts = get_hardened_ydl_options(outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s', progress_hook=hook)
     max_fs = "49M"
-
+    
+    if mode == 'raw_audio':
+        opts.update({
+            'format': f"bestaudio[acodec=opus][filesize<?{max_fs}]/bestaudio[ext=m4a][filesize<?{max_fs}]/bestaudio/best"
+        })
+    elif mode == 'audio':
+        opts.update({
+            'format': 'bestaudio/best',
+            'postprocessors': [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'mp3',
+                'preferredquality': '192'
+            }]
+        })
+    elif mode == 'raw_video':
+        opts.update({
+            'format': (
+                f"bestvideo[vcodec^=avc1][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][filesize<?{max_fs}]/"
+                f"bestvideo+bestaudio/best"
+            ),
+            'merge_output_format': 'mp4',
+            'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '320k']}
+        })
+    else:
+        target_res = res if res and res != 'best' else '720'
+        opts.update({
+            'format': (
+                f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<?{max_fs}]+bestaudio[acodec^=mp4a]/"
+                f"best[ext=mp4][height<={target_res}][filesize<?{max_fs}]/"
+                f"bestvideo+bestaudio/best"
+            ),
+            'merge_output_format': 'mp4',
+            'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '192k']}
+        })
+    
     try:
-        with temp_cookie_copy() as cookie_tmp:
-            opts = get_hardened_ydl_options(
-                outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s',
-                progress_hook=hook,
-                cookiefile_path=cookie_tmp,
-            )
-
-            # إعدادات الصوت محفوظة كما هي دون أي تعديل
-            if mode == 'raw_audio':
-                opts.update({
-                    'format': f"bestaudio[acodec=opus][filesize<?{max_fs}]/bestaudio[ext=m4a][filesize<?{max_fs}]/bestaudio/best"
-                })
-            elif mode == 'audio':
-                opts.update({
-                    'format': 'bestaudio/best',
-                    'postprocessors': [{
-                        'key': 'FFmpegExtractAudio',
-                        'preferredcodec': 'mp3',
-                        'preferredquality': '192'
-                    }]
-                })
-            elif mode == 'raw_video':
-                opts.update({
-                    'format': (
-                        f"bestvideo[vcodec^=avc1][filesize<?{max_fs}][filesize_approx<?{max_fs}]+bestaudio[acodec^=mp4a]/"
-                        f"bestvideo[filesize<?{max_fs}][filesize_approx<?{max_fs}]+bestaudio[filesize<?15M]/"
-                        f"best[ext=mp4][filesize<?{max_fs}][filesize_approx<?{max_fs}]/"
-                        f"best[filesize<?{max_fs}]/"
-                        f"bestvideo+bestaudio/best"
-                    ),
-                    'merge_output_format': 'mp4',
-                    'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '320k']}
-                })
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            
+            matching_files = [f for f in WEB_DIR.glob(f"{job_id}.*") if not f.name.endswith(".part")]
+            if matching_files:
+                filename = matching_files[0].name
             else:
-                target_res = res if res and res != 'best' and str(res).isdigit() else '720'
-                opts.update({
-                    'format': (
-                        f"bestvideo[vcodec^=avc1][height<={target_res}][filesize<?{max_fs}][filesize_approx<?{max_fs}]+bestaudio[acodec^=mp4a]/"
-                        f"bestvideo[height<={target_res}][filesize<?{max_fs}][filesize_approx<?{max_fs}]+bestaudio[filesize<?15M]/"
-                        f"best[ext=mp4][height<={target_res}][filesize<?{max_fs}][filesize_approx<?{max_fs}]/"
-                        f"best[height<={target_res}][filesize<?{max_fs}]/"
-                        f"bestvideo[height<={target_res}]+bestaudio/"
-                        f"best[height<={target_res}]/best"
-                    ),
-                    'merge_output_format': 'mp4',
-                    'postprocessor_args': {'ffmpeg': ['-c:a', 'aac', '-b:a', '192k']}
-                })
+                ext = 'mp3' if mode == 'audio' else 'mp4'
+                filename = f"{job_id}.{ext}"
 
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-
-            filename = None
-            req_dls = info.get("requested_downloads") or []
-            if req_dls and req_dls[0].get("filepath"):
-                fp = Path(req_dls[0]["filepath"])
-                if fp.exists():
-                    filename = fp.name
-
-            if not filename:
-                ignored_exts = (".part", ".ytdl", ".tmp", ".temp", ".webp", ".jpg", ".jpeg", ".png", ".json")
-                matching_files = [
-                    f for f in WEB_DIR.glob(f"{job_id}.*")
-                    if f.is_file() and not f.name.lower().endswith(ignored_exts)
-                ]
-                if matching_files:
-                    filename = max(matching_files, key=lambda p: p.stat().st_size).name
-                else:
-                    ext = 'mp3' if mode == 'audio' else 'mp4'
-                    filename = f"{job_id}.{ext}"
-
+            # آلية الفحص الشامل لاسم الناشر في المعالجة النهائية
             uploader = info.get("uploader") or info.get("creator") or info.get("channel") or info.get("uploader_id") or info.get("extractor_key") or "غير معروف"
 
             payload = {
@@ -699,88 +573,6 @@ def get_progress(job_id: str):
         if status == "converting": return {"status": "converting", "percent": 99}
         return json.loads(row["data"])
 
-def _send_media_to_telegram_sync(file_path: Path, chat_id: str, is_audio: bool, title: str, performer: str, duration: int, thumb: str) -> dict:
-    final_duration = 0
-    try:
-        cmd_dur = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(file_path)]
-        res_dur = subprocess.run(cmd_dur, capture_output=True, text=True, timeout=15)
-        output_val = res_dur.stdout.strip()
-        if output_val and output_val != 'N/A':
-            final_duration = int(float(output_val))
-    except Exception:
-        pass
-
-    if final_duration == 0 and duration > 0:
-        final_duration = duration
-
-    api_method = "sendAudio" if is_audio else "sendVideo"
-    telegram_url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{api_method}"
-    
-    time_str = f"{final_duration // 60:02d}:{final_duration % 60:02d}"
-    if final_duration > 0:
-        caption = f'- @P1ay_Z0ne_Bot , <a href="https://t.me/MusicPlayZoneBot">{time_str}</a>'
-    else:
-        caption = "- @P1ay_Z0ne_Bot"
-    
-    share_bot_url = "https://t.me/MusicPlayZoneBot"
-    share_text = "📥 حمّل أي فيديو أو أغنية MP3 في ثوانٍ!\n⚡ بوت سريع، مجاني وبأعلى جودة.\n👇 جرّبه الآن:"
-    full_share_url = f"https://t.me/share/url?url={quote(share_bot_url)}&text={quote(share_text)}"
-
-    reply_markup = {
-        "inline_keyboard": [
-            [{"text": "🌟 أعجبك البوت؟ شاركه", "url": full_share_url}]
-        ]
-    }
-    
-    data_payload = {
-        'chat_id': chat_id,
-        'caption': caption,
-        'parse_mode': 'HTML',
-        'reply_markup': json.dumps(reply_markup)
-    }
-    
-    if is_audio:
-        data_payload.update({'title': title, 'performer': performer})
-        if final_duration > 0:
-            data_payload['duration'] = final_duration
-    else:
-        data_payload.update({'supports_streaming': True})
-        if final_duration > 0:
-            data_payload['duration'] = final_duration
-            
-        try:
-            cmd = ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', str(file_path)]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-            probe_data = json.loads(res.stdout)
-            data_payload.update({'width': probe_data['streams'][0]['width'], 'height': probe_data['streams'][0]['height']})
-        except Exception:
-            pass
-
-    safe_title = re.sub(r'[\\/*?:"<>|]', "", title).strip()
-    if not safe_title:
-        safe_title = "PlayZone_Media"
-    
-    file_extension = file_path.suffix if file_path.suffix else ('.mp3' if is_audio else '.mp4')
-    display_filename = f"{safe_title}{file_extension}"
-
-    with open(file_path, 'rb') as f_media:
-        files_payload = {'audio' if is_audio else 'video': (display_filename, f_media)}
-        
-        if thumb and is_audio:
-            try:
-                t_res = requests.get(thumb, timeout=4)
-                if t_res.status_code == 200:
-                    files_payload['thumbnail'] = ('thumb.jpg', t_res.content, 'image/jpeg')
-            except Exception:
-                pass
-                
-        response = requests.post(telegram_url, data=data_payload, files=files_payload, timeout=120)
-        res_data = response.json()
-
-    if response.status_code == 200 and res_data.get("ok"): 
-        return {"success": True}
-    return {"success": False, "error": res_data.get("description", "تأكد من بدء المحادثة مع البوت أولاً.")}
-
 @app.post("/api/send_telegram")
 async def send_to_telegram(request: Request):
     temp_file_created = False
@@ -834,12 +626,9 @@ async def send_to_telegram(request: Request):
 
         if (not file_path or not file_path.exists()) and file_url:
             job_prefix = file_url.split("/")[-1].split(".")[0]
-            matching_files = [
-                f for f in WEB_DIR.glob(f"{job_prefix}.*")
-                if not f.name.endswith((".part", ".ytdl", ".tmp", ".temp"))
-            ]
+            matching_files = [f for f in WEB_DIR.glob(f"{job_prefix}.*") if not f.name.endswith(".part")]
             if matching_files:
-                file_path = max(matching_files, key=lambda p: p.stat().st_size)
+                file_path = matching_files[0]
 
         if not file_path or not file_path.exists():
             return {"success": False, "error": "الملف غير موجود على السيرفر."}
@@ -851,21 +640,91 @@ async def send_to_telegram(request: Request):
             if temp_file_created: file_path.unlink(missing_ok=True)
             return {"success": False, "error": "حجم الملف يتجاوز 50 ميجابايت."}
 
-        result = await asyncio.to_thread(
-            _send_media_to_telegram_sync,
-            file_path,
-            chat_id,
-            is_audio,
-            title,
-            performer,
-            duration,
-            thumb,
-        )
+        # استخراج الوقت الفعلي الدقيق باستخدام ffprobe وتجاهل الأخطاء
+        final_duration = 0
+        try:
+            cmd_dur = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(file_path)]
+            res_dur = subprocess.run(cmd_dur, capture_output=True, text=True)
+            output_val = res_dur.stdout.strip()
+            if output_val and output_val != 'N/A':
+                final_duration = int(float(output_val))
+        except Exception:
+            pass
 
+        if final_duration == 0 and duration > 0:
+            final_duration = duration
+
+        api_method = "sendAudio" if is_audio else "sendVideo"
+        telegram_url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{api_method}"
+        
+        time_str = f"{final_duration // 60:02d}:{final_duration % 60:02d}"
+        if final_duration > 0:
+            caption = f'- @P1ay_Z0ne_Bot , <a href="https://t.me/MusicPlayZoneBot">{time_str}</a>'
+        else:
+            caption = "- @P1ay_Z0ne_Bot"
+        
+        share_bot_url = "https://t.me/MusicPlayZoneBot"
+        share_text = "📥 حمّل أي فيديو أو أغنية MP3 في ثوانٍ!\n⚡ بوت سريع، مجاني وبأعلى جودة.\n👇 جرّبه الآن:"
+        full_share_url = f"https://t.me/share/url?url={quote(share_bot_url)}&text={quote(share_text)}"
+
+        reply_markup = {
+            "inline_keyboard": [
+                [{"text": "🌟 أعجبك البوت؟ شاركه", "url": full_share_url}]
+            ]
+        }
+        
+        data_payload = {
+            'chat_id': chat_id,
+            'caption': caption,
+            'parse_mode': 'HTML',
+            'reply_markup': json.dumps(reply_markup)
+        }
+        
+        # إرسال البيانات بشكل صحيح (عدم إرسال duration إذا كان صفر)
+        if is_audio:
+            data_payload.update({'title': title, 'performer': performer})
+            if final_duration > 0:
+                data_payload['duration'] = final_duration
+        else:
+            data_payload.update({'supports_streaming': True})
+            if final_duration > 0:
+                data_payload['duration'] = final_duration
+                
+            try:
+                cmd = ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', str(file_path)]
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                probe_data = json.loads(res.stdout)
+                data_payload.update({'width': probe_data['streams'][0]['width'], 'height': probe_data['streams'][0]['height']})
+            except Exception:
+                pass
+
+        # تنظيف العنوان ليكون اسم الملف
+        safe_title = re.sub(r'[\\/*?:"<>|]', "", title).strip()
+        if not safe_title:
+            safe_title = "PlayZone_Media"
+        
+        file_extension = file_path.suffix if file_path.suffix else ('.mp3' if is_audio else '.mp4')
+        display_filename = f"{safe_title}{file_extension}"
+
+        with open(file_path, 'rb') as f_media:
+            files_payload = {'audio' if is_audio else 'video': (display_filename, f_media)}
+            
+            if thumb and is_audio:
+                try:
+                    t_res = requests.get(thumb, timeout=4)
+                    if t_res.status_code == 200: files_payload['thumb'] = ('thumb.jpg', t_res.content, 'image/jpeg')
+                except Exception:
+                    pass
+                    
+            response = requests.post(telegram_url, data=data_payload, files=files_payload, timeout=120)
+            res_data = response.json()
+        
         if temp_file_created:
             file_path.unlink(missing_ok=True)
 
-        return result
+        if response.status_code == 200 and res_data.get("ok"): 
+            return {"success": True}
+        return {"success": False, "error": res_data.get("description", "تأكد من بدء المحادثة مع البوت أولاً.")}
         
     except Exception as e: 
         if temp_file_created and file_path and file_path.exists():
