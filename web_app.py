@@ -111,18 +111,35 @@ threading.Thread(target=cleanup_cron, daemon=True).start()
 
 def _is_youtube_bot_error(err: Exception) -> bool:
     msg = str(err).lower()
-    return any(k in msg for k in ["sign in to confirm", "not a bot", "login_required", "cookies"])
+    return any(
+        k in msg
+        for k in ["sign in to confirm", "not a bot", "login_required", "cookies", "403"]
+    )
+
+
+def _get_attempt_profiles(has_cookies: bool):
+    if has_cookies:
+        return [
+            (True, None),
+            (True, ["tv_downgraded", "web", "mweb", "tv_simply"]),
+            (False, None),
+            (False, ["tv_simply", "mweb", "android_vr"]),
+        ]
+    return [
+        (False, None),
+        (False, ["tv_simply", "mweb", "android_vr"]),
+    ]
 
 
 # --- خيارات yt-dlp الأساسية والمحصنة ---
-def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None, use_cookies=True):
+def get_hardened_ydl_options(
+    outtmpl_path=None,
+    progress_hook=None,
+    use_cookies=True,
+    player_clients=None,
+):
     cookie_path = Path("cookies.txt")
     has_cookies = use_cookies and cookie_path.exists() and cookie_path.stat().st_size > 0
-    youtube_clients = (
-        ["tv", "web_safari", "web", "mweb"]
-        if has_cookies
-        else ["android_vr", "tv_embedded", "ios", "android"]
-    )
 
     opts = {
         "quiet": True,
@@ -135,16 +152,23 @@ def get_hardened_ydl_options(outtmpl_path=None, progress_hook=None, use_cookies=
         "cachedir": False,
         "concurrent_fragment_downloads": 5,
         "no_check_certificate": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": youtube_clients
-            }
-        },
+        "sleep_interval_requests": 1,
+        "js_runtimes": {"deno": {}, "node": {}},
+        "remote_components": {"ejs:github"},
         "http_headers": {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9"
         }
     }
+    if player_clients:
+        opts["extractor_args"] = {
+            "youtube": {
+                "player_client": player_clients
+            }
+        }
+    proxy_url = os.getenv("PROXY_URL", "").strip()
+    if proxy_url:
+        opts["proxy"] = proxy_url
     if has_cookies:
         opts["cookiefile"] = str(cookie_path)
     if outtmpl_path:
@@ -349,24 +373,30 @@ async def api_search(request: Request):
     try:
         data = await request.json()
         query = data.get("query", "")
-        opts = get_hardened_ydl_options()
-        opts['extract_flat'] = True
-        if 'playlist_items' in opts: del opts['playlist_items']
-        if 'noplaylist' in opts: del opts['noplaylist']
-        
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
-        except Exception as e:
-            if _is_youtube_bot_error(e):
-                fallback_opts = get_hardened_ydl_options(use_cookies=False)
-                fallback_opts['extract_flat'] = True
-                fallback_opts.pop('playlist_items', None)
-                fallback_opts.pop('noplaylist', None)
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+        cookie_path = Path("cookies.txt")
+        has_cookies = cookie_path.exists() and cookie_path.stat().st_size > 0
+        profiles = _get_attempt_profiles(has_cookies)
+        raw_results = {}
+        last_err = None
+
+        for idx, (use_ck, clients) in enumerate(profiles):
+            opts = get_hardened_ydl_options(use_cookies=use_ck, player_clients=clients)
+            opts['extract_flat'] = True
+            opts.pop('playlist_items', None)
+            opts.pop('noplaylist', None)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
                     raw_results = ydl.extract_info(f"ytsearch25:{query}", download=False) or {}
-            else:
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                if _is_youtube_bot_error(e) and idx < len(profiles) - 1:
+                    continue
                 raise
+
+        if last_err:
+            raise last_err
             
         entries = raw_results.get("entries") or []
         valid_videos = []
@@ -400,17 +430,27 @@ async def get_preview(request: Request):
     try:
         data = await request.json()
         url = data.get("url", "")
-        opts = get_hardened_ydl_options()
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        except Exception as e:
-            if _is_youtube_bot_error(e):
-                fallback_opts = get_hardened_ydl_options(use_cookies=False)
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+        cookie_path = Path("cookies.txt")
+        has_cookies = cookie_path.exists() and cookie_path.stat().st_size > 0
+        profiles = _get_attempt_profiles(has_cookies)
+        info = None
+        last_err = None
+
+        for idx, (use_ck, clients) in enumerate(profiles):
+            opts = get_hardened_ydl_options(use_cookies=use_ck, player_clients=clients)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(url, download=False)
-            else:
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                if _is_youtube_bot_error(e) and idx < len(profiles) - 1:
+                    continue
                 raise
+
+        if last_err or info is None:
+            raise last_err or RuntimeError("تعذر جلب المعاينة")
             
         # تحسين سحب صورة المعاينة للمنصات الأخرى
         thumb = info.get("thumbnail")
@@ -495,11 +535,12 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
             except Exception:
                 pass
 
-    def build_opts(use_cookies: bool = True):
+    def build_opts(use_cookies: bool = True, player_clients=None):
         opts = get_hardened_ydl_options(
             outtmpl_path=WEB_DIR / f'{job_id}.%(ext)s',
             progress_hook=hook,
-            use_cookies=use_cookies
+            use_cookies=use_cookies,
+            player_clients=player_clients
         )
         max_fs = "49M"
 
@@ -540,15 +581,26 @@ def bg_download_worker(job_id: str, url: str, mode: str, res: str):
         return opts
     
     try:
-        try:
-            with yt_dlp.YoutubeDL(build_opts(use_cookies=True)) as ydl:
-                info = ydl.extract_info(url, download=True)
-        except Exception as e:
-            if _is_youtube_bot_error(e):
-                with yt_dlp.YoutubeDL(build_opts(use_cookies=False)) as ydl:
+        cookie_path = Path("cookies.txt")
+        has_cookies = cookie_path.exists() and cookie_path.stat().st_size > 0
+        profiles = _get_attempt_profiles(has_cookies)
+        info = None
+        last_err = None
+
+        for idx, (use_ck, clients) in enumerate(profiles):
+            try:
+                with yt_dlp.YoutubeDL(build_opts(use_cookies=use_ck, player_clients=clients)) as ydl:
                     info = ydl.extract_info(url, download=True)
-            else:
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                if _is_youtube_bot_error(e) and idx < len(profiles) - 1:
+                    continue
                 raise
+
+        if last_err or info is None:
+            raise last_err or RuntimeError("فشل التحميل")
             
         matching_files = [f for f in WEB_DIR.glob(f"{job_id}.*") if not f.name.endswith(".part")]
         if matching_files:
