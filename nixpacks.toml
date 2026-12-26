@@ -1,5 +1,11 @@
 [phases.setup]
-nixPkgs = ["python313", "ffmpeg", "aria2", "nodejs"]
+nixPkgs = ["python313", "ffmpeg", "aria2", "nodejs", "git"]
+
+[phases.build]
+cmds = [
+  "git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git bgutil_pot || true",
+  "if [ -d bgutil_pot/server ]; then cd bgutil_pot/server && npm ci && npx tsc || true; fi"
+]
 
 [start]
-cmd = "python main.py"
+cmd = "sh -c 'export YT_DLP_POT_PROVIDER_URL=http://127.0.0.1:4416; if [ -f bgutil_pot/server/build/main.js ]; then node bgutil_pot/server/build/main.js --port 4416 & sleep 2; fi; python main.py'"
