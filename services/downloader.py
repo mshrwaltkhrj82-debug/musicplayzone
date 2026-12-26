@@ -13,15 +13,33 @@ from locales.language import _t
 
 logger = logging.getLogger("PlayZoneEnterpriseBot")
 
-def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = None, mode: str = "video", resolution: str = "720"):
+
+def _is_youtube_bot_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return any(k in msg for k in ["sign in to confirm", "not a bot", "login_required", "cookies"])
+
+
+def get_ydl_options(
+    job_dir: Path | None = None,
+    progress_data: dict | None = None,
+    mode: str = "video",
+    resolution: str = "720",
+    use_cookies: bool = True,
+):
+    has_cookies = use_cookies and cookie_file_is_usable(COOKIES_FILE)
+    youtube_clients = (
+        ["tv", "web_safari", "web", "mweb"]
+        if has_cookies
+        else ["android_vr", "tv_embedded", "ios", "android"]
+    )
+
     opts = {
         "quiet": True, "no_warnings": True, "noplaylist": True, "playlist_items": "1",
         "retries": 15, "fragment_retries": 15, "socket_timeout": 45, "cachedir": False,
         "concurrent_fragment_downloads": 10, "no_check_certificate": True,
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
+                "player_client": youtube_clients
             }
         },
         "http_headers": {
@@ -29,13 +47,12 @@ def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = No
             "Accept-Language": "en-US,en;q=0.9",
         }
     }
-    
+
     if mode == "audio":
         opts["format"] = "bestaudio/best"
     else:
-        from core.config import LOCAL_API_URL
         max_fs = "50M" if not LOCAL_API_URL else "2000M"
-        
+
         # الاعتماد كلياً على ترميز H.264 (avc1) المدعوم من تيليجرام وآيفون لتجنب مشكلة تشغيل الصوت دون الصورة
         if resolution == "best":
             opts["format"] = (
@@ -49,41 +66,55 @@ def get_ydl_options(job_dir: Path | None = None, progress_data: dict | None = No
                 f"best[ext=mp4][height<={resolution}][filesize<?{max_fs}]/"
                 f"best"
             )
-            
+
         opts["merge_output_format"] = "mp4"
         opts["postprocessor_args"] = {"ffmpeg": ["-c:a", "aac", "-b:a", "320k"]}
 
-    from core.config import COOKIES_FILE
-    from utils.helpers import cookie_file_is_usable
-    if cookie_file_is_usable(COOKIES_FILE):
+    if has_cookies:
         opts["cookiefile"] = str(COOKIES_FILE)
-    if job_dir: opts["outtmpl"] = str(job_dir / "playzone_stream.%(ext)s")
-    if progress_data is not None: opts["progress_hooks"] = [download_hook(progress_data)]
+    if job_dir:
+        opts["outtmpl"] = str(job_dir / "playzone_stream.%(ext)s")
+    if progress_data is not None:
+        opts["progress_hooks"] = [download_hook(progress_data)]
     return opts
 
+
 def extract_metadata(url: str):
-    opts = get_ydl_options(mode="video")
+    use_cookies = cookie_file_is_usable(COOKIES_FILE)
+    opts = get_ydl_options(mode="video", use_cookies=use_cookies)
     opts["skip_download"] = True
     opts["extract_flat"] = False
-    opts.pop("format", None) 
-    
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=False)
+    opts.pop("format", None)
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=False)
+    except Exception as e:
+        if use_cookies and _is_youtube_bot_error(e):
+            logger.warning("فشل جلب المعاينة بالكوكيز، جاري المحاولة بالعميل البديل بدون كوكيز...")
+            fallback_opts = get_ydl_options(mode="video", use_cookies=False)
+            fallback_opts["skip_download"] = True
+            fallback_opts["extract_flat"] = False
+            fallback_opts.pop("format", None)
+            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                return ydl.extract_info(url, download=False)
+        raise
+
 
 def search_youtube(query: str, limit: int = 30):
+    has_cookies = cookie_file_is_usable(COOKIES_FILE)
     opts = {
-        "quiet": True, 
-        "extract_flat": True, 
-        "no_warnings": True, 
+        "quiet": True,
+        "extract_flat": True,
+        "no_warnings": True,
         "ignoreerrors": True,
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "ios", "tv"],
-                "player_skip": ["web", "mweb"]
+                "player_client": ["web", "mweb", "tv"] if has_cookies else ["android_vr", "ios", "android"]
             }
         }
     }
-    if cookie_file_is_usable(COOKIES_FILE):
+    if has_cookies:
         opts["cookiefile"] = str(COOKIES_FILE)
     combined_entries = []
     seen_ids = set()
@@ -98,6 +129,7 @@ def search_youtube(query: str, limit: int = 30):
     except Exception as e:
         logger.warning(f"Engine ytsearch failed: {e}")
     return {"entries": combined_entries}
+
 
 def download_hook(progress_data: dict):
     def hook(d):
@@ -115,6 +147,7 @@ def download_hook(progress_data: dict):
             progress_data["text"] = _t("msg_dl_finished", lang)
     return hook
 
+
 async def run_progress_updates(message, progress_data: dict, stop_event: asyncio.Event):
     from handlers.admin import edit_message_smart
     last_text = ""
@@ -124,25 +157,41 @@ async def run_progress_updates(message, progress_data: dict, stop_event: asyncio
             try:
                 await edit_message_smart(message, text, reply_markup=None)
                 last_text = text
-            except Exception: pass
+            except Exception:
+                pass
         await asyncio.sleep(PROGRESS_UPDATE_SECONDS)
 
+
 def execute_download(url: str, mode: str, job_dir: Path, progress_data: dict, resolution: str = "720"):
-    opts = get_ydl_options(job_dir, progress_data, mode, resolution)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=True)
+    use_cookies = cookie_file_is_usable(COOKIES_FILE)
+    opts = get_ydl_options(job_dir, progress_data, mode, resolution, use_cookies=use_cookies)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=True)
+    except Exception as e:
+        if use_cookies and _is_youtube_bot_error(e):
+            logger.warning("فشل التحميل بالكوكيز، جاري إعادة المحاولة بالعميل البديل بدون كوكيز...")
+            fallback_opts = get_ydl_options(job_dir, progress_data, mode, resolution, use_cookies=False)
+            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                return ydl.extract_info(url, download=True)
+        raise
+
 
 def download_thumbnail_safely(thumb_url: str, output_path: Path) -> Path | None:
     from utils.helpers import is_public_host
     try:
-        if not thumb_url or not is_public_host(urlparse(thumb_url).hostname or ""): return None
+        if not thumb_url or not is_public_host(urlparse(thumb_url).hostname or ""):
+            return None
         req = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=6) as response:
             data = response.read(2 * 1024 * 1024 + 1)
-        if len(data) > 2 * 1024 * 1024: return None
+        if len(data) > 2 * 1024 * 1024:
+            return None
         output_path.write_bytes(data)
         return output_path if output_path.exists() else None
-    except Exception: return None
+    except Exception:
+        return None
+
 
 async def youtube_health_monitor(app: Application):
     while True:
@@ -152,13 +201,12 @@ async def youtube_health_monitor(app: Application):
                 await alert_admins_live(app.bot, "⚠️ <b>تنبيه من السيرفر:</b>\nملف `cookies.txt` غير صالح أو انتهت صلاحيته. يرجى تجديده عبر الأمر /setcookie لمنع توقف التحميل.")
                 continue
             opts = {
-                "quiet": True, 
-                "extract_flat": True, 
+                "quiet": True,
+                "extract_flat": True,
                 "cookiefile": str(COOKIES_FILE),
                 "extractor_args": {
                     "youtube": {
-                        "player_client": ["android", "ios", "tv"],
-                        "player_skip": ["web", "mweb"]
+                        "player_client": ["tv", "web_safari", "web", "mweb"]
                     }
                 }
             }
