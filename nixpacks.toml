@@ -1,5 +1,5 @@
 [phases.setup]
-nixPkgs = ["python313", "ffmpeg", "aria2"]
+nixPkgs = ["python313", "ffmpeg", "aria2", "nodejs"]
 
 [start]
 cmd = "python main.py"
